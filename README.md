@@ -55,7 +55,13 @@ python launch.py --entry main -- full
 
 ### 手机端服务（Termux 示例）
 
-建议用 F-Droid 版 Termux（Play 商店版太旧）。先拉仓库：
+建议用 F-Droid 版 Termux（Play 商店版太旧）。**一条命令安装并启动**：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zjkl0330/m7a-resolution-adapter/main/termux-install.sh | bash
+```
+
+脚本会自动装依赖、装 RapidOCR（失败退 Tesseract）、在 `tmux` 会话 `m7a-ocr` 里启动服务，并打印电脑端应填的 IP 和命令。下面是手动步骤，便于排查：
 
 ```sh
 pkg update && pkg upgrade -y
