@@ -13,7 +13,7 @@
 用法
 ----
     python adapter.py --entry app          # 启动图形界面
-    python adapter.py --entry main -- full # 直接跑任务
+    python launch.py --ocr-url http://手机IP:8080/ocr --entry app  # 远程推理
     python adapter.py --selftest           # 只跑坐标换算自检，不需要 Windows/依赖
 
 把本文件放到 March7thAssistant 根目录后，也可双击 启动适配层.bat。
@@ -22,7 +22,14 @@
 from __future__ import annotations
 
 import argparse
+import io
+import json
+import os
 import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
@@ -31,6 +38,120 @@ TARGET_SIZE = (1920, 1080)
 DEFAULT_ALLOWED = ((1366, 768), (1280, 720), (1600, 900), (1360, 768))
 _MIN_SOURCE = (960, 540)
 _ASPECT_TOLERANCE = 0.02  # 1366x768 = 1.7799，1920x1080 = 1.7778
+
+
+@dataclass(frozen=True)
+class RemoteOCRConfig:
+    """远程 OCR 配置；零配置时保持原版本地推理。"""
+
+    url: str = ""
+    mode: str = "local"  # local / auto / remote
+    timeout: float = 15.0
+    fallback: bool = True
+    jpeg_quality: int = 85
+    max_side: int = 0  # >0 时缩小后再发送，返回值按比例放大
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.url) and self.mode in ("auto", "remote")
+
+    @classmethod
+    def from_env(cls) -> "RemoteOCRConfig":
+        url = os.environ.get("M7A_OCR_URL", "").strip()
+        mode = os.environ.get("M7A_OCR_MODE", "auto" if url else "local").strip().lower()
+        if mode not in ("local", "auto", "remote"):
+            mode = "auto" if url else "local"
+        try:
+            timeout = max(1.0, float(os.environ.get("M7A_OCR_TIMEOUT", "15")))
+        except ValueError:
+            timeout = 15.0
+        try:
+            quality = int(os.environ.get("M7A_OCR_QUALITY", "85"))
+        except ValueError:
+            quality = 85
+        try:
+            max_side = max(0, int(os.environ.get("M7A_OCR_MAX_SIDE", "0")))
+        except ValueError:
+            max_side = 0
+        fallback = os.environ.get("M7A_OCR_FALLBACK", "1").strip().lower() not in ("0", "false", "no")
+        return cls(url, mode, timeout, fallback, max(10, min(95, quality)), max_side)
+
+
+def _to_pil_image(img):
+    from PIL import Image
+
+    if isinstance(img, Image.Image):
+        return img
+    if isinstance(img, str):
+        return Image.open(os.path.abspath(img))
+    import numpy as np
+
+    return Image.fromarray(np.asarray(img))
+
+
+def encode_ocr_image(img, config: RemoteOCRConfig) -> tuple[bytes, float]:
+    """编码为 JPEG。返回 (字节, 发送图 -> 原图的坐标倍率)。"""
+    from PIL import Image
+
+    image = _to_pil_image(img).convert("RGB")
+    original_w, original_h = image.size
+    if config.max_side > 0 and max(original_w, original_h) > config.max_side:
+        ratio = config.max_side / max(original_w, original_h)
+        image = image.resize(
+            (max(1, int(original_w * ratio)), max(1, int(original_h * ratio))),
+            getattr(Image, "Resampling", Image).LANCZOS,
+        )
+    scale = original_w / image.size[0]
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG", quality=config.jpeg_quality)
+    return buffer.getvalue(), scale
+
+
+def normalize_ocr_result(data, scale: float = 1.0) -> list[dict]:
+    """把服务端返回规整为小助手期待的 [{box, txt, score}]。"""
+    if not isinstance(data, list):
+        raise ValueError("OCR 服务返回格式不是数组")
+    result = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        box = item.get("box") or item.get("points") or []
+        if len(box) != 4:
+            continue
+        points = [[float(p[0]) * scale, float(p[1]) * scale] for p in box[:4]]
+        txt = str(item.get("txt", item.get("text", "")))
+        if not txt.strip():
+            continue
+        try:
+            score = float(item.get("score", 0.0))
+        except (TypeError, ValueError):
+            score = 0.0
+        result.append({"box": points, "txt": txt, "score": score})
+    return result
+
+
+def post_ocr_image(config: RemoteOCRConfig, payload: bytes, recognition_only: bool = False) -> list[dict]:
+    """把 JPEG 发给手机端 OCR 服务，返回统一格式结果。"""
+    query = "?recognition_only=1" if recognition_only else ""
+    request = urllib.request.Request(
+        config.url + query,
+        data=payload,
+        method="POST",
+        headers={
+            "Content-Type": "image/jpeg",
+            "X-M7A-OCR": "1",
+            "User-Agent": "m7a-resolution-adapter/1.0",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=config.timeout) as response:
+        body = response.read()
+    return normalize_ocr_result(json.loads(body.decode("utf-8")))
+
+
+def remote_ocr(img, config: RemoteOCRConfig, recognition_only: bool = False) -> list[dict]:
+    payload, scale = encode_ocr_image(img, config)
+    raw = post_ocr_image(config, payload, recognition_only)
+    return normalize_ocr_result(raw, scale)
 
 
 @dataclass(frozen=True)
@@ -184,6 +305,48 @@ def install(target: tuple[int, int] = TARGET_SIZE, verbose: bool = True) -> None
     Screenshot.take_screenshot = staticmethod(patched_take)
     _STATE["take_screenshot"] = original_take
 
+    # 远程 OCR：电脑只截图和发图，推理放到手机/局域网设备上。
+    remote_config = RemoteOCRConfig.from_env()
+    _STATE["remote_config"] = remote_config
+    if remote_config.enabled:
+        try:
+            from module.ocr.ocr import OCR
+
+            original_run = OCR.run
+
+            def patched_run(self, img, max_retries=3, *, recognition_only=False):
+                started = time.monotonic()
+                try:
+                    result = remote_ocr(img, remote_config, recognition_only)
+                    self.ocr_time = getattr(self, "ocr_time", 0.0) + time.monotonic() - started
+                    self.ocr_count = getattr(self, "ocr_count", 0) + 1
+                    result = self.replace_strings(result)
+                    self._maybe_collect_garbage()
+                    if verbose and not _STATE.get("remote_reported"):
+                        print(
+                            f"[m7a-adapter] 远程 OCR 已启用：{remote_config.url} "
+                            f"（模式={remote_config.mode}，失败回退={remote_config.fallback}）",
+                            file=sys.stderr,
+                        )
+                        _STATE["remote_reported"] = True
+                    return result
+                except Exception as error:
+                    logger = getattr(self, "logger", None)
+                    if logger is not None:
+                        logger.error(f"远程 OCR 失败：{error}")
+                    if remote_config.mode == "auto" and remote_config.fallback:
+                        if verbose and not _STATE.get("remote_fallback_reported"):
+                            print("[m7a-adapter] 远程 OCR 失败，回退本地推理", file=sys.stderr)
+                            _STATE["remote_fallback_reported"] = True
+                        return original_run(self, img, max_retries, recognition_only=recognition_only)
+                    return []
+
+            OCR.run = patched_run
+            _STATE["ocr_run"] = original_run
+        except Exception as error:
+            if verbose:
+                print(f"[m7a-adapter] 远程 OCR 补丁跳过：{error}", file=sys.stderr)
+
     # 同一帧截图只跑一次 OCR：原版每次 find_text_element 都会重复识别整张图。
     try:
         from module.automation.automation import Automation
@@ -288,6 +451,13 @@ def uninstall() -> None:
 
         if _STATE.get("perform_ocr"):
             Automation.perform_ocr = _STATE["perform_ocr"]
+    except Exception:
+        pass
+    try:
+        from module.ocr.ocr import OCR
+
+        if _STATE.get("ocr_run"):
+            OCR.run = _STATE["ocr_run"]
     except Exception:
         pass
     try:

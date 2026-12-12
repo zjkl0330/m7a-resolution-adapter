@@ -1,0 +1,6 @@
+# 手机端（Termux）OCR 服务依赖
+# 推荐：RapidOCR，与小助手同引擎
+# Termux 的 onnxruntime 需从用户仓库安装，见 README：
+#   pkg install python pillow
+#   pip install --extra-index-url https://termux-user-repository.github.io/pypi/ onnxruntime
+pip install rapidocr

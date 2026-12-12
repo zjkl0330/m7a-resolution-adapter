@@ -30,11 +30,41 @@ def main() -> int:
         help="启动哪个入口，auto 表示优先 app.py",
     )
     parser.add_argument(
+        "--ocr-url",
+        default=None,
+        help="远程 OCR 服务地址，例如 http://192.168.1.23:8080/ocr；设置后电脑不再本地推理",
+    )
+    parser.add_argument(
+        "--ocr-mode",
+        default=None,
+        choices=("local", "auto", "remote"),
+        help="local=本地，auto=远程优先失败回退，remote=远程失败不回退",
+    )
+    parser.add_argument(
+        "--ocr-timeout",
+        default=None,
+        help="远程 OCR 超时秒数，默认 15",
+    )
+    parser.add_argument(
+        "--ocr-max-side",
+        default=None,
+        help="发送前把图片最长边缩到此像素，0 表示不缩，默认 0",
+    )
+    parser.add_argument(
         "passthrough",
         nargs=argparse.REMAINDER,
         help="透传给原入口的参数，用 -- 分隔",
     )
     args = parser.parse_args()
+
+    if args.ocr_url:
+        os.environ["M7A_OCR_URL"] = args.ocr_url
+    if args.ocr_mode:
+        os.environ["M7A_OCR_MODE"] = args.ocr_mode
+    if args.ocr_timeout:
+        os.environ["M7A_OCR_TIMEOUT"] = args.ocr_timeout
+    if args.ocr_max_side:
+        os.environ["M7A_OCR_MAX_SIDE"] = args.ocr_max_side
 
     here = Path(__file__).resolve().parent
     m7a_dir = Path(args.m7a_dir).resolve() if args.m7a_dir else Path.cwd().resolve()

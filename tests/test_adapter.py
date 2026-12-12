@@ -1,9 +1,13 @@
 """适配层自检：不依赖 Windows 或小助手依赖，直接 python -m unittest discover -s tests。"""
 
+import os
 import sys
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -80,6 +84,30 @@ class PatchTests(unittest.TestCase):
 
         self.automation_module.Automation = FakeAutomation
 
+        self.ocr_module = types.ModuleType("module.ocr.ocr")
+
+        class FakeOCR:
+            ocr_calls = 0
+
+            def __init__(self):
+                self.logger = None
+                self.ocr_time = 0.0
+                self.ocr_count = 0
+
+            def run(self, img, max_retries=3, *, recognition_only=False):
+                type(self).ocr_calls += 1
+                if getattr(type(self), "allow_local", False):
+                    return ["本地"]
+                raise AssertionError("远程 OCR 不应触发本地推理")
+
+            def replace_strings(self, results):
+                return results
+
+            def _maybe_collect_garbage(self):
+                pass
+
+        self.ocr_module.OCR = FakeOCR
+
         self.controller_module = types.ModuleType("tasks.game.starrailcontroller")
 
         class FakeController:
@@ -110,6 +138,8 @@ class PatchTests(unittest.TestCase):
             ("module.automation", types.ModuleType("module.automation")),
             ("module.automation.screenshot", self.screenshot_module),
             ("module.automation.automation", self.automation_module),
+            ("module.ocr", types.ModuleType("module.ocr")),
+            ("module.ocr.ocr", self.ocr_module),
             ("tasks", types.ModuleType("tasks")),
             ("tasks.game", types.ModuleType("tasks.game")),
             ("tasks.game.starrailcontroller", self.controller_module),
@@ -147,6 +177,56 @@ class PatchTests(unittest.TestCase):
         fake._screenshot_seq = 2
         fake.perform_ocr()
         self.assertEqual(self.automation_module.Automation.ocr_calls, 2)
+
+    def test_remote_ocr_avoids_local_inference(self):
+        self.ocr_module.OCR.ocr_calls = 0
+        os.environ["M7A_OCR_URL"] = "http://127.0.0.1:9/ocr"
+        os.environ["M7A_OCR_MODE"] = "remote"
+        try:
+            adapter.uninstall()
+            adapter.install(verbose=False)
+            seen = {}
+
+            def fake_post(config, payload, recognition_only=False):
+                seen["payload"] = payload
+                return [{"box": [[0, 0], [10, 0], [10, 10], [0, 10]], "txt": "远程", "score": 0.9}]
+
+            with mock.patch.object(adapter, "post_ocr_image", side_effect=fake_post):
+                ocr = self.ocr_module.OCR()
+                result = ocr.run(Image.new("RGB", (20, 10)), 3)
+            self.assertEqual(result[0]["txt"], "远程")
+            self.assertTrue(seen["payload"].startswith(b"\xff\xd8"))
+            self.assertEqual(self.ocr_module.OCR.ocr_calls, 0)
+        finally:
+            os.environ.pop("M7A_OCR_URL", None)
+            os.environ.pop("M7A_OCR_MODE", None)
+
+    def test_remote_ocr_scales_boxes_back(self):
+        config = adapter.RemoteOCRConfig(max_side=100)
+        image = __import__("PIL.Image", fromlist=["Image"]).new("RGB", (200, 50))
+        payload, scale = adapter.encode_ocr_image(image, config)
+        self.assertEqual(scale, 2.0)
+        result = adapter.normalize_ocr_result(
+            [{"box": [[0, 0], [10, 0], [10, 10], [0, 10]], "txt": "测试", "score": 0.8}], scale
+        )
+        self.assertEqual(result[0]["box"][2], [20.0, 20.0])
+
+    def test_remote_fallback_to_local(self):
+        os.environ["M7A_OCR_URL"] = "http://127.0.0.1:9/ocr"
+        os.environ["M7A_OCR_MODE"] = "auto"
+        self.ocr_module.OCR.allow_local = True
+        self.ocr_module.OCR.ocr_calls = 0
+        try:
+            adapter.uninstall()
+            adapter.install(verbose=False)
+            with mock.patch.object(adapter, "post_ocr_image", side_effect=OSError("offline")):
+                result = self.ocr_module.OCR().run(object(), 3)
+            self.assertEqual(result, ["本地"])
+            self.assertEqual(self.ocr_module.OCR.ocr_calls, 1)
+        finally:
+            self.ocr_module.OCR.allow_local = False
+            os.environ.pop("M7A_OCR_URL", None)
+            os.environ.pop("M7A_OCR_MODE", None)
 
     def test_auto_resolution_disabled(self):
         self.assertFalse(self.options_module.game_option_enabled(None, "auto_set_resolution_enable"))

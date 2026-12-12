@@ -14,8 +14,30 @@
 | `Automation.perform_ocr` | 同一帧截图只跑一次 OCR（原版每次找文本都会重复识别整张图），截图序号变化后自动失效 |
 | `StarRailController.check_resolution` / `check_resolution_ratio` | 放行 1366×768 等 16:9 低分辨率，不再因“分辨率过低”直接抛错 |
 | `utils.game_options.game_option_enabled` | 运行时关闭 `auto_set_resolution_enable`，避免小助手把窗口改成屏幕上放不下的 1920×1080 |
+| `OCR.run` | 可选：把截图 JPEG 发到局域网设备做推理，电脑完全不加载本地 OCR 模型 |
 
 点击坐标**无需单独补丁**：项目内部统一用 `pos / scale` 把识别帧坐标还原为屏幕坐标，只要截图侧参数正确，点击、拖动、OCR、归一化坐标都会自动对齐。
+
+## 外挂推理算力（远程 OCR）
+
+电脑内存不够跑 RapidOCR 时，可以把推理挪到手机/旧电脑/路由器上的 Linux 小机器。电脑只负责截图、编码 JPEG、发请求；服务端只负责推理并返回框和文字。
+
+```bat
+python launch.py --ocr-url http://192.168.1.23:8080/ocr --ocr-mode auto --entry app
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `--ocr-url` | 服务端地址；设置后才会启用远程推理 |
+| `--ocr-mode auto` | 远程优先，失败自动回退本地（默认） |
+| `--ocr-mode remote` | 只用远程，失败返回空结果，不加载本地模型 |
+| `--ocr-mode local` | 不启用远程 |
+| `--ocr-timeout` | 超时秒数，默认 15 |
+| `--ocr-max-side` | 发送前把最长边缩到此像素，默认 0；缩小可降延迟和内存 |
+
+也可用环境变量：`M7A_OCR_URL` / `M7A_OCR_MODE` / `M7A_OCR_TIMEOUT` / `M7A_OCR_MAX_SIDE` / `M7A_OCR_QUALITY` / `M7A_OCR_FALLBACK`。
+
+服务端在 `phone_ocr_server.py`，返回格式与小助手内部一致：`[{box:[[x,y]×4], txt, score}, ...]`。如果发送前做了缩放，客户端会把返回的框按倍率放大回去，点击坐标不受影响。
 
 ## 安装与使用
 
@@ -30,6 +52,17 @@ python launch.py --entry main -- full
 ```
 
 > 需要 Python 3.12+（项目源码使用了 3.12 的 `type X = ...` 语法）。如果用官方打包版（exe）而不是源码版，本适配层不适用——exe 不走 Python 入口，需要改用源码运行。
+
+### 手机端服务（Termux 示例）
+
+```sh
+pkg update && pkg install python pillow
+pip install --extra-index-url https://termux-user-repository.github.io/pypi/ onnxruntime
+pip install rapidocr
+python phone_ocr_server.py --port 8080 --backend auto
+```
+
+Termux 用户仓库提供 `onnxruntime` 的 Android 包；如果 RapidOCR 装不上，`--backend auto` 会自动退到 Tesseract（需 `pkg install tesseract` 并放好 `chi_sim.traineddata`）。手机端**不需要截图能力**，只需要收 JPEG。
 
 ## 验证
 
@@ -54,7 +87,8 @@ python -m unittest discover -s m7a-resolution-adapter\tests -v
 - 只作用于 `control_backend: local` 的本地客户端；云游戏、ADB、PlayCover 后端本身已有独立分辨率处理，不需要也不应启用本适配层。
 - 放大截图会用 LANCZOS 插值，画面比原生 1080p 略糊；如果某些 OCR 阈值识别不稳，可在小助手配置里降低对应阈值。
 - 1366×768 不是精确 16:9（1.7799 vs 1.7778），横纵缩放比相差约 0.05%，底部边缘误差小于 1 像素。
-- 适配层针对 2026-12 的 master 分支（`Screenshot.take_screenshot`、`StarRailController.check_resolution`、`utils.game_options.game_option_enabled`）。小助手大版本重构后需要重新确认挂载点。
+- 适配层针对 2026-12 的 master 分支（`Screenshot.take_screenshot`、`OCR.run`、`StarRailController.check_resolution`、`utils.game_options.game_option_enabled`）。小助手大版本重构后需要重新确认挂载点。
+- 远程 OCR 的客户端链路已通过本地模拟服务测试（13/13），但**手机端 Termux/RapidOCR 未做真机验证**；首次部署请先用 `--ocr-mode auto` 保留本地回退。
 
 ## 排错
 
