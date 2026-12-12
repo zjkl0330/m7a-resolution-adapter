@@ -55,14 +55,40 @@ python launch.py --entry main -- full
 
 ### 手机端服务（Termux 示例）
 
+建议用 F-Droid 版 Termux（Play 商店版太旧）。先拉仓库：
+
 ```sh
-pkg update && pkg install python pillow
+pkg update && pkg upgrade -y
+pkg install -y python git python-pillow python-numpy opencv-python
+git clone https://github.com/zjkl0330/m7a-resolution-adapter.git
+cd m7a-resolution-adapter
+```
+
+`onnxruntime` 需要从 Termux 用户仓库装，之后装 RapidOCR：
+
+```sh
 pip install --extra-index-url https://termux-user-repository.github.io/pypi/ onnxruntime
 pip install rapidocr
+```
+
+验证并启动服务：
+
+```sh
+rapidocrcheck
 python phone_ocr_server.py --port 8080 --backend auto
 ```
 
-Termux 用户仓库提供 `onnxruntime` 的 Android 包；如果 RapidOCR 装不上，`--backend auto` 会自动退到 Tesseract（需 `pkg install tesseract` 并放好 `chi_sim.traineddata`）。手机端**不需要截图能力**，只需要收 JPEG。
+如果 RapidOCR 装不上，`--backend auto` 会自动退到 Tesseract：
+
+```sh
+pkg install -y tesseract
+mkdir -p $PREFIX/share/tessdata
+curl -L -o $PREFIX/share/tessdata/chi_sim.traineddata \
+  https://github.com/tesseract-ocr/tessdata_fast/raw/main/chi_sim.traineddata
+python phone_ocr_server.py --port 8080 --backend tesseract
+```
+
+保持后台运行可用 `tmux`，或装 Termux:API 后 `termux-wake-lock` 防止息屏杀进程。手机端**不需要截图能力**，只需要收 JPEG。
 
 ## 验证
 
