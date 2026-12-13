@@ -20,7 +20,8 @@ pkg update -y
 pkg upgrade -y
 
 say "安装基础依赖"
-pkg install -y python git curl tmux python-pillow python-numpy opencv-python
+pkg install -y python git curl tmux python-pillow python-numpy x11-repo
+pkg install -y opencv-python || pkg install -y opencv || true
 
 say "获取适配层仓库"
 if [ -d "${REPO_DIR}/.git" ]; then
@@ -32,6 +33,7 @@ cd "${REPO_DIR}"
 
 say "安装 onnxruntime（Termux 用户仓库）"
 python -m pip install --extra-index-url https://termux-user-repository.github.io/pypi/ onnxruntime
+python -m pip install pyclipper shapely PyYAML six || true
 
 BACKEND="auto"
 say "安装 RapidOCR"

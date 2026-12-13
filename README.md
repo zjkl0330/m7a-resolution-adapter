@@ -65,7 +65,8 @@ curl -fsSL https://raw.githubusercontent.com/zjkl0330/m7a-resolution-adapter/mai
 
 ```sh
 pkg update && pkg upgrade -y
-pkg install -y python git python-pillow python-numpy opencv-python
+pkg install -y python git python-pillow python-numpy x11-repo
+pkg install -y opencv-python || pkg install -y opencv
 git clone https://github.com/zjkl0330/m7a-resolution-adapter.git
 cd m7a-resolution-adapter
 ```
@@ -74,6 +75,7 @@ cd m7a-resolution-adapter
 
 ```sh
 pip install --extra-index-url https://termux-user-repository.github.io/pypi/ onnxruntime
+pip install pyclipper shapely PyYAML six || true
 pip install rapidocr
 ```
 
