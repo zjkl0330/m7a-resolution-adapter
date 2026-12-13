@@ -21,6 +21,7 @@ pkg upgrade -y
 
 say "安装基础依赖"
 pkg install -y python git curl tmux python-pillow python-numpy x11-repo
+pkg update -y
 pkg install -y opencv-python || pkg install -y opencv || true
 
 say "获取适配层仓库"

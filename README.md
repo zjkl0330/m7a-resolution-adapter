@@ -66,6 +66,7 @@ curl -fsSL https://raw.githubusercontent.com/zjkl0330/m7a-resolution-adapter/mai
 ```sh
 pkg update && pkg upgrade -y
 pkg install -y python git python-pillow python-numpy x11-repo
+pkg update -y
 pkg install -y opencv-python || pkg install -y opencv
 git clone https://github.com/zjkl0330/m7a-resolution-adapter.git
 cd m7a-resolution-adapter
